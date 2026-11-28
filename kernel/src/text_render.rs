@@ -59,7 +59,7 @@ pub fn draw_character(frame_buffer: &mut FrameBuffer, y: usize, x: usize, c: cha
                                 let offset =
                                     (screen_y * info.stride + screen_x)
                                         * bytes_per_pixel;
-                                buffer[offset] = 255;
+                                buffer[offset + 1] = 255;
                             }
                         }
                     }

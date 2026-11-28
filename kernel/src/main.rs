@@ -14,6 +14,7 @@ mod terminal;
 mod text_render;
 mod file;
 mod file_system;
+mod directory;
 
 extern crate alloc;
 
