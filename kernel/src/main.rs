@@ -37,7 +37,7 @@ use crate::serial::{emergency_message, u64_to_str, Serial};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use crate::keyboard::KEYBOARD_QUEUE;
-use crate::terminal::COMMAND_PARSER;
+use crate::terminal::{CommandParser, Terminal};
 
 pub const BOOTLOADER_CONFIG: BootloaderConfig = {
     let mut config = BootloaderConfig::new_default();
@@ -143,64 +143,24 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         Logger::log(&mut log, "alllllllll goooooodddd" , level);
     }
 
-    //keyboard_queue.push(0);
-    /*for i in 1..100 {
-        keyboard_queue.push(i as u8);
-        emergency_message(u64_to_str(keyboard_queue.pop().unwrap() as u64, &mut buffer));
-        emergency_message(" ");
-        emergency_message(u64_to_str(i, &mut buffer));
-        emergency_message("\n");
-    }
-    emergency_message(u64_to_str(keyboard_queue.pop().unwrap() as u64, &mut buffer));
-    emergency_message(u64_to_str(keyboard_queue.pop().unwrap() as u64, &mut buffer));
-    emergency_message(u64_to_str(keyboard_queue.pop().unwrap() as u64, &mut buffer));*/
-
-
-
-    //KEYBOARD_QUEUE.lock().push(0x12);
-    let mut x = 0;
-    let mut y = 0;
+    let mut terminal = Terminal::new(framebuffer);
+    let mut parser = CommandParser::new();
     loop {
-        core::hint::spin_loop();
-        //Logger::log(&mut log, serial::u64_to_str(interrupts::tick_counter.load(Relaxed), &mut buffer), level);
-        //Logger::log(&mut log, serial::u64_to_str(interrupts::KEYBOARD.load(Relaxed) as u64, &mut buffer), level);
-        x86_64::instructions::interrupts::without_interrupts(||{let mut q = KEYBOARD_QUEUE.lock();
-            let temp = q.pop();
-            if ! temp.is_none() {
-                if temp.unwrap() < 100 {
-                    let mut tmp = [0u8; 4];
-                    let c = q.decode(temp.unwrap()).unwrap();
-                    drop(q);
-                    let mut t = COMMAND_PARSER.lock();
-                    if temp.unwrap() == 0x1C{
-                        y = y + 8 * text_render::scale;
-                        x = 0;
-                        t.lex(x,y,framebuffer);
-                        t.command_buffer.flush();
-                        y = y + 8 * text_render::scale;
-                        x = 0;
-                    }
-                    else if temp.unwrap() == 0x0E{
-                        t.command_buffer.delete();
-                        x = x - 8 * text_render::scale;
-                        let space = ' ';
-                        text_render::delete_character(framebuffer,y as usize ,x as usize);
-                        x = x - 8 * text_render::scale;
-                    }
-                    else{t.command_buffer.push(c);
-                    text_render::draw_character(framebuffer, y as usize, x as usize, c)}
-                    x = x + 8 * text_render::scale;
-                    drop(t);
-                }
-                else{
-                    drop(q);
-                }
+        let key = x86_64::instructions::interrupts::without_interrupts(|| {
+            let mut queue = KEYBOARD_QUEUE.lock();
+            let scancode = queue.pop()?;
+            if scancode >= 0x80 {
+                return None;
             }
-            else{
-                drop(q);
-            }});
+            let character = queue.decode(scancode)?;
+            Some((scancode, character))
+        });
 
-        x86_64::instructions::hlt();
+        if let Some((scancode, character)) = key {
+            parser.handle_key(scancode, character, &mut terminal);
+        } else {
+            x86_64::instructions::hlt();
+        }
     }
 }
 

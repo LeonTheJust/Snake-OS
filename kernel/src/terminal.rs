@@ -1,218 +1,298 @@
-use alloc::string::{String, ToString};
+use alloc::string::ToString;
 use bootloader_api::info::FrameBuffer;
-use spin::Mutex;
+
 use crate::file_system::FILESYSTEM;
 use crate::serial::emergency_message;
-use crate::text_render;
+use crate::text_render::{CELL_SIZE, delete_character, draw_character};
 
-pub struct CommandBuffer{
-    command : [char; 128],
-    len : u8
+const MARGIN: usize = 8;
+const LINE_HEIGHT: usize = CELL_SIZE + 4;
+const PROMPT: &str = "> ";
+
+struct CommandBuffer {
+    command: [u8; 128],
+    len: usize,
 }
 
 impl CommandBuffer {
-    pub const fn new() -> CommandBuffer {
-        let command :[char; 128] = ['\0'; 128];
-        let len = 0;
-        CommandBuffer{command, len}
-    }
-
-    pub fn push(&mut self, c: char) {
-        if self.len < 128{
-            self.command[self.len as usize] = c;
-            self.len+=1;
-        }
-        else{
-            emergency_message("exceeded capacity");
+    fn new() -> Self {
+        Self {
+            command: [0; 128],
+            len: 0,
         }
     }
 
-    pub fn delete(&mut self){
-        if(self.len > 0){self.len-=1;}
-        else{emergency_message("nothing to delete")};
+    fn push(&mut self, character: char) -> bool {
+        if self.len == self.command.len() {
+            return false;
+        }
+        // The keyboard decoder supplies ASCII characters.
+        self.command[self.len] = character as u8;
+        self.len += 1;
+        true
     }
 
-    pub fn current_command(&mut self) -> String {
-        let text: String = self.command.iter().copied().take(self.len as usize).collect();
-        return text;
+    fn delete(&mut self) -> bool {
+        if self.len == 0 {
+            return false;
+        }
+        self.len -= 1;
+        true
     }
 
-    pub fn flush(&mut self){
-        self.command = ['\0'; 128];
+    fn current_command(&self) -> &str {
+        core::str::from_utf8(&self.command[..self.len]).unwrap()
+    }
+
+    fn flush(&mut self) {
         self.len = 0;
     }
 }
 
-pub struct CommandParser{
-    pub command_buffer: CommandBuffer,
+pub struct CommandParser {
+    command_buffer: CommandBuffer,
 }
 
-impl CommandParser{
-    pub const fn new() -> CommandParser {
-        let command_buffer = CommandBuffer::new();
-        return CommandParser{command_buffer};
+impl CommandParser {
+    pub fn new() -> Self {
+        Self {
+            command_buffer: CommandBuffer::new(),
+        }
     }
 
-    fn match_command_part(string :String) -> bool{
-        if(string == "h" || string == "he" || string == "hel" || string == "s"|| string == "sa"){
-            return true;
-        }
-        else{
-            return false;
-        }
-    }
-    fn match_command(string: String) -> bool{
-        if(string == "help" || string == "say" || string == "?") {
-            return true;
-        }
-        return false;
-    }
-
-    pub fn lex(&mut self, x: i32, y: i32, frame_buffer: &mut FrameBuffer){
-        let str = self.command_buffer.current_command();
-        let temp  = str.split_once(' ');
-        if temp.is_some(){
-            let (command, arguments) = temp.unwrap();
-            if command == "help"{
-                Terminal::help(frame_buffer,x,y);
+    pub fn handle_key(&mut self, scancode: u8, character: char, terminal: &mut Terminal<'_>) {
+        if scancode == 0x1c {
+            terminal.newline();
+            self.lex(terminal);
+            self.command_buffer.flush();
+            terminal.print(PROMPT);
+        } else if scancode == 0x0e {
+            if self.command_buffer.delete() {
+                terminal.backspace();
             }
-            else if command == "say"{
-                Terminal::say(frame_buffer,x,y ,arguments.parse().unwrap());
-            }
-            else if command == "hello"{
-                Terminal::hello(frame_buffer,x,y);
-            }
-            else if command == "ls"{
-                unsafe{Terminal::list(frame_buffer,x,y);}
-            }
-            else if command == "read"{
-                unsafe{Terminal::read(frame_buffer,x,y,arguments.parse().unwrap());}
-            }
-            else if command == "write"{
-                let args: String = arguments.parse().unwrap();
-                let temp = args.split_once(' ');
-                let (filename, contents) = temp.unwrap();
-                unsafe {Terminal::write(frame_buffer,x,y,filename.parse().unwrap(),contents.parse().unwrap());}
-            }
-            else if command == "create"{
-                unsafe{Terminal::create(frame_buffer,x,y,arguments.parse().unwrap());}
-            }
-            else if command == "delete"{
-                unsafe{Terminal::delete(frame_buffer,x,y,arguments.parse().unwrap());}
-            }
-            else{
-                Terminal::wrong_command(frame_buffer,x,y ,command.parse().unwrap());
-            }
-        }
-        else{
-            if(str == "help"){
-                Terminal::help(frame_buffer,x,y);
+        } else if character.is_ascii_graphic() || character == ' ' {
+            if self.command_buffer.push(character) {
+                terminal.put_char(character);
             }
         }
     }
 
+    fn lex(&self, terminal: &mut Terminal<'_>) {
+        let line = self.command_buffer.current_command().trim_start();
+        if line.is_empty() {
+            return;
+        }
+
+        let (command, arguments) = match line.split_once(' ') {
+            Some(parts) => parts,
+            None => (line, ""),
+        };
+        let arguments = arguments.trim_start();
+        let filename = arguments.trim_end();
+
+        if command == "help" {
+            terminal.help();
+        } else if command == "say" {
+            if arguments.is_empty() {
+                terminal.print_line("Usage: say <message>");
+            } else {
+                terminal.say(arguments);
+            }
+        } else if command == "hello" {
+            terminal.print_line("Hello <3");
+        } else if command == "ls" {
+            terminal.list();
+        } else if command == "createdir" || command == "cd" {
+            if filename.is_empty() {
+                terminal.print("Usage: ");
+                terminal.print(command);
+                terminal.print_line(" <directory>");
+            } else if command == "createdir" {
+                terminal.create_directory(filename);
+            } else {
+                terminal.change_directory(filename);
+            }
+        } else if command == "write" {
+            if let Some((filename, contents)) = arguments.split_once(' ') {
+                terminal.write(filename, contents);
+            } else {
+                terminal.print_line("Usage: write <file> <text>");
+            }
+        } else if command == "create" || command == "read" || command == "delete" {
+            if filename.is_empty() {
+                terminal.print("Usage: ");
+                terminal.print(command);
+                terminal.print_line(" <file>");
+            } else if command == "create" {
+                terminal.create(filename);
+            } else if command == "read" {
+                terminal.read(filename);
+            } else {
+                terminal.delete(filename);
+            }
+        } else {
+            terminal.wrong_command(command);
+        }
+    }
 }
 
-pub struct Terminal{
-
+pub struct Terminal<'a> {
+    framebuffer: &'a mut FrameBuffer,
+    x: usize,
+    y: usize,
 }
 
-impl Terminal{
-    pub const fn new() -> Terminal {return Terminal{}}
-
-    pub fn help(frame_buffer:&mut FrameBuffer, mut x:i32, y :i32){
-        let str = "SnakeOS help:\nSnakeOS help:\nhelp (this command): displays commands\nsay (in double quo marks) message: displays a message\n";
-        emergency_message(str);
-        for char in str.chars(){
-            text_render::draw_character(frame_buffer,y as usize, x as usize, char);
-            x = x + 8 * text_render::scale;
-        }
+impl<'a> Terminal<'a> {
+    pub fn new(framebuffer: &'a mut FrameBuffer) -> Self {
+        let mut terminal = Self {
+            framebuffer,
+            x: MARGIN,
+            y: MARGIN,
+        };
+        terminal.print("SnakeOS\nType help for commands.\n\n");
+        terminal.print(PROMPT);
+        terminal
     }
 
-    pub fn say(frame_buffer:&mut FrameBuffer, mut x:i32, y :i32, message:String){
-        emergency_message(&*message);
-        emergency_message("\n");
-        for char in message.chars(){
-            text_render::draw_character(frame_buffer,y as usize, x as usize, char);
-            x = x + 8 * text_render::scale;
+    fn backspace(&mut self) {
+        if self.x == MARGIN {
+            self.y = self.y.saturating_sub(LINE_HEIGHT).max(MARGIN);
+            self.x = MARGIN + self.columns() * CELL_SIZE;
         }
-        text_render::draw_character(frame_buffer,y as usize, x as usize, '\n');
-
+        self.x -= CELL_SIZE;
+        delete_character(self.framebuffer, self.y, self.x);
     }
 
-    pub fn wrong_command(frame_buffer:&mut FrameBuffer, mut x:i32, y :i32, command:String){
-        emergency_message("Wrong command:");
-        emergency_message(command.as_str());
-        emergency_message("\n");
-        for chat in "Wrong command:".chars(){
-            text_render::draw_character(frame_buffer,y as usize, x as usize, chat);
-            x = x + 8 * text_render::scale;
-        }
-        for char in command.chars(){
-            text_render::draw_character(frame_buffer,y as usize, x as usize, char);
-            x = x + 8 * text_render::scale;
-        }
-        text_render::draw_character(frame_buffer,y as usize, x as usize, '\n');
+    fn columns(&self) -> usize {
+        (self.framebuffer.info().width.saturating_sub(2 * MARGIN) / CELL_SIZE).max(1)
     }
 
-    pub fn hello(frame_buffer:&mut FrameBuffer, mut x:i32, y :i32){
-        for chat in "Hello <3".chars(){
-            text_render::draw_character(frame_buffer,y as usize, x as usize, chat);
-            x = x + 8 * text_render::scale;
-        }
-    }
-
-    pub unsafe fn create(frame_buffer:&mut FrameBuffer, mut x:i32, y :i32, file_name:String){
-        FILESYSTEM.lock().create(file_name);
-        for char in "File successfully created: ".chars(){
-            text_render::draw_character(frame_buffer,y as usize, x as usize, char);
-            x = x + 8 * text_render::scale;
-        }
-    }
-
-    pub unsafe fn delete(frame_buffer:&mut FrameBuffer, mut x:i32, y :i32, file_name:String){
-        FILESYSTEM.lock().delete(file_name);
-        for char in "File successfully deleted: ".chars(){
-            text_render::draw_character(frame_buffer,y as usize, x as usize, char);
-            x = x + 8 * text_render::scale;
-        }
-    }
-
-    pub unsafe fn list(frame_buffer:&mut FrameBuffer, mut x:i32, y :i32){
-        let ls = FILESYSTEM.lock().list();
-        for char in ls.chars(){
-            text_render::draw_character(frame_buffer,y as usize, x as usize, char);
-            x = x + 8 * text_render::scale;
-        }
-    }
-
-    pub unsafe fn read(frame_buffer:&mut FrameBuffer, mut x:i32, y :i32, file_name:String){
-        let contents = FILESYSTEM.lock().read(file_name);
-        if contents.is_some(){
-            let contents = contents.unwrap();
-            for char in contents.chars(){
-                text_render::draw_character(frame_buffer,y as usize, x as usize, char);
-                x = x + 8 * text_render::scale;
+    fn newline(&mut self) {
+        self.x = MARGIN;
+        self.y += LINE_HEIGHT;
+        let info = self.framebuffer.info();
+        if self.y + CELL_SIZE + MARGIN > info.height {
+            let row_bytes = info.stride * info.bytes_per_pixel;
+            let scroll_bytes = LINE_HEIGHT * row_bytes;
+            let screen = &mut self.framebuffer.buffer_mut()[..info.height * row_bytes];
+            let start = (MARGIN * row_bytes).min(screen.len());
+            if screen.len() - start >= scroll_bytes {
+                screen.copy_within(start + scroll_bytes.., start);
+                let end = screen.len() - scroll_bytes;
+                screen[end..].fill(0);
             }
-            emergency_message(contents.as_str());
-        }
-        else{
-            for char in "No such file or directory".chars(){
-                text_render::draw_character(frame_buffer,y as usize, x as usize, char);
-                x = x + 8 * text_render::scale;
-            }
+            self.y -= LINE_HEIGHT;
         }
     }
 
-    pub unsafe fn write(frame_buffer:&mut FrameBuffer, mut x:i32, y :i32, file_name:String, data:String){
-        emergency_message(file_name.as_str());
-        emergency_message("\n");
-        emergency_message(data.as_str());
-        emergency_message("\n");
-        FILESYSTEM.lock().write(file_name,data);
+    fn put_char(&mut self, character: char) {
+        if character == '\n' {
+            self.newline();
+            return;
+        }
+        if self.x >= MARGIN + self.columns() * CELL_SIZE {
+            self.newline();
+        }
+        draw_character(self.framebuffer, self.y, self.x, character);
+        self.x += CELL_SIZE;
     }
 
+    fn print(&mut self, text: &str) {
+        for character in text.chars() {
+            self.put_char(character);
+        }
+    }
 
+    fn print_line(&mut self, text: &str) {
+        self.print(text);
+        self.newline();
+    }
+
+    fn help(&mut self) {
+        self.print(
+            "Commands\n\
+                 help                Show this list\n\
+                 hello               Print a greeting\n\
+                 ls                  List files and directories\n\
+                 createdir <name>    Create a directory\n\
+                 cd <directory>      Change directory\n\
+                 say <message>       Print a message\n\
+                 create <file>       Create a file\n\
+                 read <file>         Show file contents\n\
+                 write <file> <text> Write to a file\n\
+                 delete <file>       Delete a file\n",
+        );
+    }
+
+    fn say(&mut self, message: &str) {
+        emergency_message(message);
+        emergency_message("\n");
+        self.print_line(message);
+    }
+
+    fn wrong_command(&mut self, command: &str) {
+        self.print("Unknown command: ");
+        self.print_line(command);
+    }
+
+    fn create(&mut self, filename: &str) {
+        if FILESYSTEM.lock().create(filename.to_string()) {
+            self.print_line("File created.");
+        } else {
+            self.print_line("Filesystem full.");
+        }
+    }
+
+    fn list(&mut self) {
+        let files = FILESYSTEM.lock().list();
+        if files.is_empty() {
+            self.print_line("No files.");
+        } else {
+            self.print_line(files.trim_end());
+        }
+    }
+
+    fn create_directory(&mut self, name: &str) {
+        let result = FILESYSTEM.lock().create_directory(name);
+        match result {
+            Ok(()) => self.print_line("Directory created."),
+            Err(message) => self.print_line(message),
+        }
+    }
+
+    fn change_directory(&mut self, path: &str) {
+        if !FILESYSTEM.lock().change_directory(path) {
+            self.print_line("No such directory.");
+        }
+    }
+
+    fn read(&mut self, filename: &str) {
+        let contents = FILESYSTEM.lock().read(filename.to_string());
+        if let Some(contents) = contents {
+            emergency_message(&contents);
+            self.print_line(&contents);
+        } else {
+            self.print_line("No such file.");
+        }
+    }
+
+    fn write(&mut self, filename: &str, contents: &str) {
+        let mut filesystem = FILESYSTEM.lock();
+        if filesystem.find(filename.to_string()).is_some() {
+            filesystem.write(filename.to_string(), contents.to_string());
+            self.print_line("File written.");
+        } else {
+            self.print_line("No such file.");
+        }
+    }
+
+    fn delete(&mut self, filename: &str) {
+        let mut filesystem = FILESYSTEM.lock();
+        if filesystem.find(filename.to_string()).is_some() {
+            filesystem.delete(filename.to_string());
+            self.print_line("File deleted.");
+        } else {
+            self.print_line("No such file.");
+        }
+    }
 }
-
-pub static COMMAND_PARSER: Mutex<CommandParser> = Mutex::new(CommandParser::new());
