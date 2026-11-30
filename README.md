@@ -9,9 +9,9 @@ I started it to get a better understanding of what happens underneath the progra
 - **Memory management:** Physical frame allocation from the bootloader memory map, virtual memory mapping with x86-64 paging, and a custom bump allocator managing a 64 KiB heap.
 - **Interrupts and hardware:** GDT, IDT, TSS, basic exception handling, timer interrupts, PS/2 keyboard input, and serial logging.
 - **Terminal:** Text rendering with an 8x8 bitmap font (scaled 3x), keyboard scancode decoding, command input, Enter, and Backspace.
-- **Filesystem:** A small RAM filesystem supporting file creation, lookup, reading, writing, listing, and deletion. The current implementation supports 16 files, with up to 256 bytes of contents and 16-byte filenames per file.
+- **Filesystem:** A small RAM filesystem supporting nested directories and file creation, lookup, reading, writing, listing, and deletion. The current implementation supports 16 files and 16 directories in addition to the root directory, with names up to 16 bytes and file contents up to 256 bytes.
 
-The terminal currently includes commands such as `help`, `say`, `create`, `write`, `read`, `ls`, and `delete`.
+Use `createdir notes` to create a directory and `cd notes` to enter it. Use `cd ..` to go up or `cd /` to return to the root. `ls` shows files and directories in the current directory.
 
 ## Demo
 
@@ -33,7 +33,7 @@ The build script creates a BIOS boot image, and the launcher starts QEMU with se
 
 ## Limitations
 
-- The filesystem is in memory; files disappear after a reboot. There are no directories or persistent disk storage yet.
+- The filesystem is in memory, so files and directories disappear after a reboot.
 - The heap uses a bump allocator, so freed allocations are not reclaimed.
 - Terminal input and rendering are basic, and there is no userspace or process scheduling.
 
